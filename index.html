@@ -140,7 +140,7 @@ $('copy').onclick=()=>{
  const date=currentRiyadhISO(),rows=chosen.map(x=>({code:String(x.code),name:x.name,designation:x.role||'Porter'}));
  const copiedAtMs=Date.now(),deviceId=localEntryDeviceId();
  const item={id:'B'+copiedAtMs+'_'+deviceId+'_'+Math.random().toString(36).slice(2,7),date,uid:currentCashier?.id||deviceId,cashier:currentCashier?.name||'Cashier Device',rows,expiresAtMs:copiedAtMs+12*60*60*1000};
- const output=['Date: '+date.split('-').reverse().join('/'),'Shift- A',...rows.map((x,i)=>(i+1)+'. '+x.name+(x.designation!=='Porter'?' ('+x.designation+')':'')+' - '+x.code)].join('\\n');
+ const output=['Date: '+date.split('-').reverse().join('/'),'Shift- A',...rows.map((x,i)=>(i+1)+'. '+x.name+(x.designation!=='Porter'?' ('+x.designation+')':'')+' - '+x.code)].join('\n');
  let copied=false;
  try{
   const ta=document.createElement('textarea');ta.value=output;ta.setAttribute('readonly','');
