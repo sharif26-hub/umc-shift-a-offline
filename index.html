@@ -95,9 +95,11 @@ async function alreadyFinalToday(code){
  }
  return codes.has(String(code));
 }
+function localEntryDeviceId(){let id=localStorage.getItem('umc_entry_device_id');if(!id){id='local_'+Date.now()+'_'+Math.random().toString(36).slice(2,10);localStorage.setItem('umc_entry_device_id',id)}return id}
 async function writeCopiedBatch(item){
- const data={date:item.date,shift:'Shift- A',uid:currentCashier.id,cashier:currentCashier.name,rows:item.rows,finalized:true,copiedAt:firebase.firestore.FieldValue.serverTimestamp(),expiresAt:firebase.firestore.Timestamp.fromMillis(item.expiresAtMs)};
- await cashierDb.collection('attendanceBatches').doc(item.id).set(data);
+ if(!cashierDb||!currentCashier)throw new Error('Firebase cashier authentication is not ready');
+ const data={date:item.date,shift:'Shift- A',uid:item.uid||currentCashier.id,cashier:item.cashier||currentCashier.name,rows:item.rows,finalized:true,copiedAt:firebase.firestore.FieldValue.serverTimestamp(),expiresAt:firebase.firestore.Timestamp.fromMillis(item.expiresAtMs)};
+ await cashierDb.collection('attendanceBatches').doc(item.id).set(data,{merge:true});
 }
 async function flushPendingCopies(){
  if(!cashierDb||!currentCashier||!navigator.onLine)return;
@@ -133,19 +135,24 @@ async function add(){
 }
 $('code').addEventListener('input',preview);$('add').onclick=add;$('code').addEventListener('keydown',e=>{if(e.key==='Enter')add()});$('clear').onclick=()=>{if(!confirm('নতুন তালিকা শুরু করবেন?'))return;chosen=[];localStorage.setItem('umc_entry_draft_'+currentRiyadhISO(),'ED'+Date.now()+'_'+(currentCashier?.id||'local'));render();$('result').textContent='নতুন তালিকা শুরু হয়েছে'};
 $('copy').onclick=async()=>{
- await syncAdminResetMarker();
  if(!chosen.length){$('result').textContent='কপি করার মতো নাম নেই';return}
- if(navigator.onLine&&(!currentCashier||!anonymousReady)){ $('result').textContent='Firebase connection is not ready. Please wait for connection.';return}
  const date=currentRiyadhISO(),rows=chosen.map(x=>({code:String(x.code),name:x.name,designation:x.role||'Porter'}));
- const copiedAtMs=Date.now(),item={id:'B'+copiedAtMs+'_'+currentCashier.id+'_'+Math.random().toString(36).slice(2,7),date,rows,expiresAtMs:copiedAtMs+12*60*60*1000};
- const output=['Date: '+date.split('-').reverse().join('/'),'Shift- A',...rows.map((x,i)=>(i+1)+'. '+x.name+(x.designation!=='Porter'?' ('+x.designation+')':'')+' - '+x.code)].join('\n');
- let copied=false;try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(output);copied=true}}catch(err){}
- if(!copied){const a=document.createElement('textarea');a.value=output;a.setAttribute('readonly','');a.style.position='fixed';a.style.opacity='0';document.body.append(a);a.focus();a.select();a.setSelectionRange(0,a.value.length);try{copied=document.execCommand('copy')}catch(err){}a.remove()}
- const queue=readPendingCopies();queue.push(item);savePendingCopies(queue);
+ const copiedAtMs=Date.now(),deviceId=localEntryDeviceId();
+ const item={id:'B'+copiedAtMs+'_'+deviceId+'_'+Math.random().toString(36).slice(2,7),date,uid:currentCashier?.id||deviceId,cashier:currentCashier?.name||'Cashier Device',rows,expiresAtMs:copiedAtMs+12*60*60*1000};
+ const output=['Date: '+date.split('-').reverse().join('/'),'Shift- A',...rows.map((x,i)=>(i+1)+'. '+x.name+(x.designation!=='Porter'?' ('+x.designation+')':'')+' - '+x.code)].join('\\n');
+ // Invoke clipboard access immediately from the button gesture.
+ let copied=false;
+ try{if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(output);copied=true}}catch(err){}
+ if(!copied){const ta=document.createElement('textarea');ta.value=output;ta.setAttribute('readonly','');ta.style.position='fixed';ta.style.left='-9999px';document.body.appendChild(ta);ta.focus();ta.select();ta.setSelectionRange(0,ta.value.length);try{copied=document.execCommand('copy')}catch(err){}ta.remove()}
+ chosen=[];render();$('result').textContent=copied?'Attendance copied. Saving batch…':'Clipboard blocked. Batch is still being saved for sync.';
+ try{await syncAdminResetMarker()}catch(e){}
+ const queue=readPendingCopies();if(!queue.some(x=>x.id===item.id)){queue.push(item);savePendingCopies(queue)}
  let synced=false;
- if(navigator.onLine&&cashierDb&&currentCashier&&anonymousReady){try{await writeCopiedBatch(item);savePendingCopies(readPendingCopies().filter(x=>x.id!==item.id));synced=true;await refreshFinalCodes()}catch(err){console.warn('Attendance queued for later sync',err)}}
- chosen=[];render();
- $('result').textContent=(synced?'Sent to Final App. ':'Saved offline; will sync when internet returns. ')+(copied?'Attendance text copied.':'Copy the list text manually if clipboard was blocked.');
+ if(navigator.onLine){
+  if(!anonymousReady||!currentCashier)await initializeAnonymousCashier();
+  if(anonymousReady&&currentCashier){try{await writeCopiedBatch(item);savePendingCopies(readPendingCopies().filter(x=>x.id!==item.id));synced=true;await refreshFinalCodes()}catch(err){console.warn('Attendance queued for later sync',err)}}
+ }
+ $('result').textContent=(synced?'Sent to Final App. ':'Saved on this phone; it will sync when internet returns. ')+(copied?'Attendance text copied.':'Clipboard permission was blocked.');
 };
 loadChosen();render();if(navigator.onLine)initializeAnonymousCashier().then(()=>{flushPendingCopies().catch(e=>console.warn(e));refreshFinalCodes().catch(e=>console.warn(e));});$('roleType').addEventListener('change',searchLeaders);$('roleQuery').addEventListener('input',searchLeaders);searchLeaders();
 </script>
