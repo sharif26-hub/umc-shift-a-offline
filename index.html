@@ -22,7 +22,7 @@ let cashierApp=null,cashierAuth=null,cashierDb=null,currentCashier=null,batchLoc
 try{if(window.firebase){cashierApp=firebase.apps.find(a=>a.name==='umcEntryCashier')||firebase.initializeApp(firebaseConfig,'umcEntryCashier');cashierAuth=cashierApp.auth();cashierDb=cashierApp.firestore();}}catch(e){console.error('Firebase init',e)}
 function currentRiyadhISO(){const p=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Riyadh',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());const o={};p.forEach(x=>o[x.type]=x.value);return o.year+'-'+o.month+'-'+o.day}
 const attendanceDraftId=()=>{let id=localStorage.getItem('umc_entry_draft_'+currentRiyadhISO());if(!id){id='ED'+Date.now()+'_'+(currentCashier?.id||'local');localStorage.setItem('umc_entry_draft_'+currentRiyadhISO(),id)}return id};
-async function syncAdminResetMarker(){if(!cashierDb||!navigator.onLine)return;try{const snap=await cashierDb.collection('settings').doc('attendanceReset').get();if(!snap.exists)return;const marker=String(snap.data().resetAtMs||snap.data().resetAt?.toMillis?.()||'');const old=localStorage.getItem('umc_seen_attendance_reset')||'';if(marker&&marker!==old){chosen=[];batchLocked=false;saveChosen();localStorage.setItem('umc_entry_draft_'+currentRiyadhISO(),'ED'+Date.now()+'_'+(currentCashier?.id||'local'));localStorage.setItem('umc_seen_attendance_reset',marker);$('result').textContent='Admin reset completed. You can start a new attendance list.';render();}}catch(e){console.warn('Reset marker check failed',e)}}
+async function syncAdminResetMarker(){if(!cashierDb||!navigator.onLine)return;try{const snap=await cashierDb.collection('settings').doc('attendanceReset').get();if(!snap.exists)return;const marker=String(snap.data().resetAtMs||snap.data().resetAt?.toMillis?.()||'');const old=localStorage.getItem('umc_seen_attendance_reset')||'';if(marker&&marker!==old){chosen=[];saveChosen();savePendingCopies([]);localStorage.removeItem('umc_final_codes_'+currentRiyadhISO());localStorage.setItem('umc_entry_draft_'+currentRiyadhISO(),'ED'+Date.now()+'_'+(currentCashier?.id||'local'));localStorage.setItem('umc_seen_attendance_reset',marker);$('result').textContent='Admin reset completed. You can start a new attendance list.';render();}}catch(e){console.warn('Reset marker check failed',e)}}
 async function initializeAnonymousCashier(){if(!cashierAuth||!cashierDb){$('result').textContent='Firebase connection unavailable. Final App sync is not ready.';return}try{let user=cashierAuth.currentUser;if(!user){const credential=await cashierAuth.signInAnonymously();user=credential.user}currentCashier={id:user.uid,name:'Cashier Device '+user.uid.slice(-5)};anonymousReady=true;$('result').textContent='Ready. COPY ALL দিয়ে Final App-এ পাঠাতে পারবেন.';syncAdminResetMarker().catch(e=>console.warn('Reset marker sync:',e))}catch(e){anonymousReady=false;$('result').textContent='Anonymous access setup হয়নি। Firebase Console-এ Anonymous Authentication চালু করতে হবে.';console.error('Anonymous sign-in failed',e)}}
 
 
@@ -81,15 +81,73 @@ function saveChosen(){try{localStorage.setItem(STORAGE_KEY,JSON.stringify(chosen
 function loadChosen(){try{const saved=JSON.parse(localStorage.getItem(STORAGE_KEY)||'[]');if(Array.isArray(saved))chosen=saved.filter(x=>x&&typeof x.name==='string'&&typeof x.code==='string');}catch(e){chosen=[];}}
 function currentRiyadhDate(){return new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Riyadh',day:'2-digit',month:'2-digit',year:'numeric'}).format(new Date())}
 function updateDate(){$('dateShift').textContent='Date: '+currentRiyadhDate()+'\nShift- A'}
-async function alreadyFinalToday(code){if(!cashierDb||!navigator.onLine)return false;const id=currentRiyadhISO()+'_'+String(code).replace(/[^A-Za-z0-9_-]/g,'_');const snap=await cashierDb.collection('attendanceLocks').doc(id).get();return snap.exists&&snap.data().finalized===true}
-function addPerson(person){if(batchLocked){alert('This batch is finalized. Press CLEAR to start a new batch.');return}if(chosen.some(x=>String(x.code)===String(person.code))){alert('This employee is already in the list.');return}const item={code:person.code,name:person.name,role:person.role||''};chosen.push(item);$('result').textContent='যোগ হয়েছে: '+person.name;render();alreadyFinalToday(person.code).then(yes=>{if(yes){chosen=chosen.filter(x=>String(x.code)!==String(person.code));$('result').textContent='Already Added Today: '+person.name+' — এই কর্মীর হাজিরা আজ আগেই Final হয়েছে।';render()}}).catch(()=>{$('result').textContent='ইন্টারনেট সংযোগে হাজিরা যাচাই করা যায়নি। COPY করার আগে সংযোগ পরীক্ষা করুন।'});}
+const PENDING_COPY_KEY='umc_entry_pending_copies_v1';
+function readPendingCopies(){try{return JSON.parse(localStorage.getItem(PENDING_COPY_KEY)||'[]')}catch(e){return []}}
+function savePendingCopies(items){localStorage.setItem(PENDING_COPY_KEY,JSON.stringify(items))}
+async function alreadyFinalToday(code){
+ const date=currentRiyadhISO(),key='umc_final_codes_'+date;
+ let codes=new Set(JSON.parse(localStorage.getItem(key)||'[]').map(String));
+ if(cashierDb&&navigator.onLine){
+  const snap=await cashierDb.collection('attendanceBatches').where('date','==',date).get();
+  codes=new Set();
+  snap.docs.forEach(d=>{const b=d.data();if(b.finalized===true&&(b.expiresAt?.toMillis?.()||0)>Date.now())(b.rows||[]).forEach(x=>codes.add(String(x.code)))});
+  localStorage.setItem(key,JSON.stringify([...codes]));
+ }
+ return codes.has(String(code));
+}
+async function writeCopiedBatch(item){
+ const data={date:item.date,shift:'Shift- A',uid:currentCashier.id,cashier:currentCashier.name,rows:item.rows,finalized:true,copiedAt:firebase.firestore.FieldValue.serverTimestamp(),expiresAt:firebase.firestore.Timestamp.fromMillis(item.expiresAtMs)};
+ await cashierDb.collection('attendanceBatches').doc(item.id).set(data);
+}
+async function flushPendingCopies(){
+ if(!cashierDb||!currentCashier||!navigator.onLine)return;
+ const now=Date.now(),items=readPendingCopies(),keep=[];
+ for(const item of items){
+  if(item.expiresAtMs<=now)continue;
+  try{await writeCopiedBatch(item)}catch(err){keep.push(item)}
+ }
+ savePendingCopies(keep);
+}
+window.addEventListener('online',()=>{flushPendingCopies().then(()=>refreshFinalCodes()).catch(e=>console.warn('Pending attendance sync failed',e))});
+async function refreshFinalCodes(){
+ if(!cashierDb||!navigator.onLine)return;
+ const date=currentRiyadhISO(),snap=await cashierDb.collection('attendanceBatches').where('date','==',date).get(),codes=new Set();
+ snap.docs.forEach(d=>{const b=d.data();if(b.finalized===true&&(b.expiresAt?.toMillis?.()||0)>Date.now())(b.rows||[]).forEach(x=>codes.add(String(x.code)))});
+ localStorage.setItem('umc_final_codes_'+date,JSON.stringify([...codes]));
+}
+async function addPerson(person){
+ const item={code:String(person.code),name:person.name,role:person.role||''};
+ item.alreadyAdded=await alreadyFinalToday(item.code).catch(()=>false);
+ chosen.push(item);$('result').textContent=item.alreadyAdded?'Already Added Final App: '+person.name:'যোগ হয়েছে: '+person.name;render();
+}
 function searchLeaders(){const role=$('roleType').value,q=$('roleQuery').value.trim().toLowerCase();const found=[...LEADERS,...CASHIERS].filter(x=>x.role===role&&(!q||x.name.toLowerCase().includes(q)||x.code.includes(q)));$('roleResults').innerHTML='';found.forEach(x=>{const row=document.createElement('div');row.className='role-result';const info=document.createElement('span');info.className='role-info';info.textContent=x.name+' - '+x.code+' ('+x.role+')';const b=document.createElement('button');b.textContent='Add';b.onclick=async()=>{await addPerson(x);if($('result').textContent.startsWith('যোগ হয়েছে:'))$('roleStatus').textContent='যোগ হয়েছে: '+x.name;};row.append(info,b);$('roleResults').append(row)});$('roleStatus').textContent=found.length?found.length+' জন পাওয়া গেছে। Add চাপুন।':'কোনো কর্মী পাওয়া যায়নি。';}
-function render(){ updateDate();$('selected').innerHTML='';chosen.forEach((x,i)=>{let li=document.createElement('li');let n=document.createElement('span');n.className='num';n.textContent=(i+1)+'.';let t=document.createElement('span');t.className='entry';t.textContent=x.name+(x.role?' ('+x.role+')':'')+' - '+x.code;let b=document.createElement('button');b.className='danger';b.textContent='বাদ';b.disabled=batchLocked;b.style.opacity=batchLocked?'.45':'1';b.onclick=()=>{if(batchLocked)return;chosen.splice(i,1);render()};li.append(n,t,b);$('selected').append(li)});$('count').textContent='তালিকায় '+chosen.length+'টি নাম';saveChosen()}
+function render(){updateDate();$('selected').innerHTML='';chosen.forEach((x,i)=>{let li=document.createElement('li');let n=document.createElement('span');n.className='num';n.textContent=(i+1)+'.';let t=document.createElement('span');t.className='entry';t.textContent=x.name+(x.role?' ('+x.role+')':'')+' - '+x.code;if(x.alreadyAdded){let st=document.createElement('small');st.textContent='Already Added Final App';st.style.display='block';st.style.color='#b45309';t.append(document.createElement('br'),st)}let b=document.createElement('button');b.className='danger';b.textContent='বাদ';b.onclick=()=>{chosen.splice(i,1);render()};li.append(n,t,b);$('selected').append(li)});$('count').textContent='তালিকায় '+chosen.length+'টি নাম';saveChosen()}
 function preview(){let c=$('code').value.trim();if(!c){$('result').textContent='কোড লিখলে নাম এখানে দেখা যাবে।';return}let x=byCode.get(c);$('result').textContent=x?('নাম: '+x.name):'এই Code পাওয়া যায়নি';}
-function add(){if(batchLocked){alert('This batch is finalized. Press CLEAR to start a new batch.');return}let c=$('code').value.trim();let x=byCode.get(c);if(!x){$('result').textContent=c?'এই Code পাওয়া যায়নি':'আগে Code লিখুন';return}if(chosen.some(y=>String(y.code)===String(x.code))){$('result').textContent='এই কর্মী তালিকায় আগে থেকেই আছেন';return}chosen.push({code:x.code,name:x.name,role:x.role||''});$('result').textContent='যোগ হয়েছে: '+x.name;$('code').value='';render();$('code').focus();alreadyFinalToday(x.code).then(yes=>{if(yes){chosen=chosen.filter(y=>String(y.code)!==String(x.code));$('result').textContent='Already Added Today: '+x.name+' — এই কর্মীর হাজিরা আজ আগেই Final হয়েছে।';render()}}).catch(()=>{$('result').textContent='ইন্টারনেট সংযোগে হাজিরা যাচাই করা যায়নি। COPY করার আগে সংযোগ পরীক্ষা করুন।'});}
-$('code').addEventListener('input',preview);$('add').onclick=add;$('code').addEventListener('keydown',e=>{if(e.key==='Enter')add()});$('clear').onclick=()=>{if(!confirm('নতুন তালিকা শুরু করবেন?'))return;chosen=[];batchLocked=false;localStorage.setItem('umc_entry_draft_'+currentRiyadhISO(),'ED'+Date.now()+'_'+(currentCashier?.id||'local'));render();$('result').textContent='নতুন তালিকা শুরু হয়েছে'};
-$('copy').onclick=async()=>{await syncAdminResetMarker();if(batchLocked){$('result').textContent='এই তালিকা ইতিমধ্যে Final হয়েছে। নতুন তালিকার জন্য CLEAR চাপুন।';return}if(!chosen.length){$('result').textContent='কপি করার মতো নাম নেই';return}if(!currentCashier||!anonymousReady){$('result').textContent='Secure connection ready হয়নি। ইন্টারনেট ও Firebase Anonymous Authentication পরীক্ষা করুন।';return}if(!navigator.onLine||!cashierDb){$('result').textContent='Final App-এ পাঠাতে Internet connection প্রয়োজন।';return}const date=currentRiyadhISO(),rows=chosen.map(x=>({code:String(x.code),name:x.name,designation:x.role||'Porter'})),batchId='B'+Date.now()+'_'+currentCashier.id,locks=rows.map(x=>cashierDb.collection('attendanceLocks').doc(date+'_'+x.code.replace(/[^A-Za-z0-9_-]/g,'_')));$('copy').disabled=true;$('result').textContent='Final App-এ হাজিরা পাঠানো হচ্ছে...';try{await cashierDb.runTransaction(async tx=>{const snaps=[];for(const ref of locks)snaps.push(await tx.get(ref));const dup=snaps.findIndex(x=>x.exists&&(x.data().finalized===true||x.data().uid!==currentCashier.id||x.data().draftId!==attendanceDraftId()));if(dup>=0)throw new Error(rows[dup].name+' ইতিমধ্যে অন্য Cashier-এর মাধ্যমে Final হয়েছে।');snaps.forEach((x,i)=>{if(!x.exists)tx.set(locks[i],{date,employeeCode:rows[i].code,uid:currentCashier.id,cashier:currentCashier.name,draftId:attendanceDraftId(),finalized:false,createdAt:firebase.firestore.FieldValue.serverTimestamp()})});});await cashierDb.runTransaction(async tx=>{const snaps=[];for(const ref of locks)snaps.push(await tx.get(ref));const bad=snaps.findIndex(x=>!x.exists||x.data().uid!==currentCashier.id||x.data().draftId!==attendanceDraftId()||x.data().finalized===true);if(bad>=0)throw new Error(rows[bad].name+' Final করা যায়নি; আবার চেষ্টা করুন।');snaps.forEach((x,i)=>tx.update(locks[i],{finalized:true,batchId,cashier:currentCashier.name,finalizedAt:firebase.firestore.FieldValue.serverTimestamp()}));tx.set(cashierDb.collection('attendanceBatches').doc(batchId),{date,shift:'Shift- A',uid:currentCashier.id,cashier:currentCashier.name,rows,finalized:true,copiedAt:firebase.firestore.FieldValue.serverTimestamp(),expiresAt:firebase.firestore.Timestamp.fromMillis(Date.now()+12*60*60*1000)});});batchLocked=true;const output='Date: '+date.split('-').reverse().join('/')+'\\nShift- A\\n'+rows.map((x,i)=>(i+1)+'. '+x.name+(x.designation!=='Porter'?' ('+x.designation+')':'')+' - '+x.code).join('\\n');let ok=false;try{await navigator.clipboard.writeText(output);ok=true}catch(e){}$('result').textContent='সফল! Final App-এ '+rows.length+' জনের হাজিরা পাঠানো হয়েছে।'+(ok?' তালিকাও কপি হয়েছে।':'');render()}catch(e){$('result').textContent=e.message||'হাজিরা পাঠানো যায়নি। Internet ও Cashier account পরীক্ষা করুন।'}finally{$('copy').disabled=false}}
-loadChosen();render();initializeAnonymousCashier();$('roleType').addEventListener('change',searchLeaders);$('roleQuery').addEventListener('input',searchLeaders);searchLeaders();
+async function add(){
+ const c=$('code').value.trim(),x=byCode.get(c);
+ if(!x){$('result').textContent=c?'এই Code পাওয়া যায়নি':'আগে Code লিখুন';return}
+ const item={code:String(x.code),name:x.name,role:x.role||''};
+ item.alreadyAdded=await alreadyFinalToday(item.code).catch(()=>false);
+ chosen.push(item);$('result').textContent=item.alreadyAdded?'Already Added Final App: '+x.name:'যোগ হয়েছে: '+x.name;
+ $('code').value='';render();$('code').focus();
+}
+$('code').addEventListener('input',preview);$('add').onclick=add;$('code').addEventListener('keydown',e=>{if(e.key==='Enter')add()});$('clear').onclick=()=>{if(!confirm('নতুন তালিকা শুরু করবেন?'))return;chosen=[];localStorage.setItem('umc_entry_draft_'+currentRiyadhISO(),'ED'+Date.now()+'_'+(currentCashier?.id||'local'));render();$('result').textContent='নতুন তালিকা শুরু হয়েছে'};
+$('copy').onclick=async()=>{
+ await syncAdminResetMarker();
+ if(!chosen.length){$('result').textContent='কপি করার মতো নাম নেই';return}
+ if(!currentCashier||!anonymousReady){$('result').textContent='Firebase connection is not ready. Check Anonymous Authentication.';return}
+ const date=currentRiyadhISO(),rows=chosen.map(x=>({code:String(x.code),name:x.name,designation:x.role||'Porter'}));
+ const copiedAtMs=Date.now(),item={id:'B'+copiedAtMs+'_'+currentCashier.id+'_'+Math.random().toString(36).slice(2,7),date,rows,expiresAtMs:copiedAtMs+12*60*60*1000};
+ const output=['Date: '+date.split('-').reverse().join('/'),'Shift- A',...rows.map((x,i)=>(i+1)+'. '+x.name+(x.designation!=='Porter'?' ('+x.designation+')':'')+' - '+x.code)].join('\n');
+ let copied=false;try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(output);copied=true}}catch(err){}
+ if(!copied){const a=document.createElement('textarea');a.value=output;a.setAttribute('readonly','');a.style.position='fixed';a.style.opacity='0';document.body.append(a);a.focus();a.select();a.setSelectionRange(0,a.value.length);try{copied=document.execCommand('copy')}catch(err){}a.remove()}
+ const queue=readPendingCopies();queue.push(item);savePendingCopies(queue);
+ let synced=false;
+ if(navigator.onLine&&cashierDb){try{await writeCopiedBatch(item);savePendingCopies(readPendingCopies().filter(x=>x.id!==item.id));synced=true;await refreshFinalCodes()}catch(err){console.warn('Attendance queued for later sync',err)}}
+ chosen=[];render();
+ $('result').textContent=(synced?'Sent to Final App. ':'Saved offline; will sync when internet returns. ')+(copied?'Attendance text copied.':'Copy the list text manually if clipboard was blocked.');
+};
+loadChosen();render();initializeAnonymousCashier().then(()=>{flushPendingCopies().catch(e=>console.warn(e));refreshFinalCodes().catch(e=>console.warn(e));});$('roleType').addEventListener('change',searchLeaders);$('roleQuery').addEventListener('input',searchLeaders);searchLeaders();
 </script>
 <script type="module">
 import {createClient} from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
