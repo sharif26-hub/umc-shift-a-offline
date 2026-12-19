@@ -22,7 +22,7 @@ let cashierApp=null,cashierAuth=null,cashierDb=null,currentCashier=null,batchLoc
 try{if(window.firebase){cashierApp=firebase.apps.find(a=>a.name==='umcEntryCashier')||firebase.initializeApp(firebaseConfig,'umcEntryCashier');cashierAuth=cashierApp.auth();cashierDb=cashierApp.firestore();}}catch(e){console.error('Firebase init',e)}
 function currentRiyadhISO(){const p=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Riyadh',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());const o={};p.forEach(x=>o[x.type]=x.value);return o.year+'-'+o.month+'-'+o.day}
 const attendanceDraftId=()=>{let id=localStorage.getItem('umc_entry_draft_'+currentRiyadhISO());if(!id){id='ED'+Date.now()+'_'+(currentCashier?.id||'local');localStorage.setItem('umc_entry_draft_'+currentRiyadhISO(),id)}return id};
-async function syncAdminResetMarker(){if(!cashierDb||!navigator.onLine)return;try{const snap=await cashierDb.collection('settings').doc('attendanceReset').get();if(!snap.exists)return;const marker=String(snap.data().resetAtMs||snap.data().resetAt?.toMillis?.()||'');const old=localStorage.getItem('umc_seen_attendance_reset')||'';if(marker&&marker!==old){chosen=[];saveChosen();savePendingCopies([]);localStorage.removeItem('umc_final_codes_'+currentRiyadhISO());localStorage.setItem('umc_entry_draft_'+currentRiyadhISO(),'ED'+Date.now()+'_'+(currentCashier?.id||'local'));localStorage.setItem('umc_seen_attendance_reset',marker);$('result').textContent='Admin reset completed. You can start a new attendance list.';render();}}catch(e){console.warn('Reset marker check failed',e)}}
+async async function syncAdminResetMarker(){if(!cashierDb||!navigator.onLine)return;try{const snap=await cashierDb.collection('settings').doc('attendanceReset').get();if(!snap.exists)return;const marker=String(snap.data().resetAtMs||snap.data().resetAt?.toMillis?.()||'');const old=localStorage.getItem('umc_seen_attendance_reset')||'';if(marker&&marker!==old){chosen=[];saveChosen();savePendingCopies([]);localStorage.removeItem('umc_final_codes_'+currentRiyadhISO());localStorage.setItem('umc_entry_draft_'+currentRiyadhISO(),'ED'+Date.now()+'_'+(currentCashier?.id||'local'));localStorage.setItem('umc_seen_attendance_reset',marker);$('result').textContent='Admin reset completed. You can start a new attendance list.';render();}}catch(e){console.warn('Reset marker check failed',e)}}
 async function initializeAnonymousCashier(){if(!cashierAuth||!cashierDb){$('result').textContent='Firebase connection unavailable. Final App sync is not ready.';return}try{let user=cashierAuth.currentUser;if(!user){const credential=await cashierAuth.signInAnonymously();user=credential.user}currentCashier={id:user.uid,name:'Cashier Device '+user.uid.slice(-5)};anonymousReady=true;$('result').textContent='Ready. COPY ALL দিয়ে Final App-এ পাঠাতে পারবেন.';syncAdminResetMarker().catch(e=>console.warn('Reset marker sync:',e))}catch(e){anonymousReady=false;$('result').textContent='Anonymous access setup হয়নি। Firebase Console-এ Anonymous Authentication চালু করতে হবে.';console.error('Anonymous sign-in failed',e)}}
 
 
@@ -108,7 +108,7 @@ async function flushPendingCopies(){
  }
  savePendingCopies(keep);
 }
-window.addEventListener('online',()=>{flushPendingCopies().then(()=>refreshFinalCodes()).catch(e=>console.warn('Pending attendance sync failed',e))});
+window.addEventListener('online',async()=>{try{if(!anonymousReady)await initializeAnonymousCashier();await flushPendingCopies();await refreshFinalCodes()}catch(e){console.warn('Pending attendance sync failed',e)}});
 async function refreshFinalCodes(){
  if(!cashierDb||!navigator.onLine)return;
  const date=currentRiyadhISO(),snap=await cashierDb.collection('attendanceBatches').where('date','==',date).get(),codes=new Set();
@@ -135,7 +135,7 @@ $('code').addEventListener('input',preview);$('add').onclick=add;$('code').addEv
 $('copy').onclick=async()=>{
  await syncAdminResetMarker();
  if(!chosen.length){$('result').textContent='কপি করার মতো নাম নেই';return}
- if(!currentCashier||!anonymousReady){$('result').textContent='Firebase connection is not ready. Check Anonymous Authentication.';return}
+ if(navigator.onLine&&(!currentCashier||!anonymousReady)){ $('result').textContent='Firebase connection is not ready. Please wait for connection.';return}
  const date=currentRiyadhISO(),rows=chosen.map(x=>({code:String(x.code),name:x.name,designation:x.role||'Porter'}));
  const copiedAtMs=Date.now(),item={id:'B'+copiedAtMs+'_'+currentCashier.id+'_'+Math.random().toString(36).slice(2,7),date,rows,expiresAtMs:copiedAtMs+12*60*60*1000};
  const output=['Date: '+date.split('-').reverse().join('/'),'Shift- A',...rows.map((x,i)=>(i+1)+'. '+x.name+(x.designation!=='Porter'?' ('+x.designation+')':'')+' - '+x.code)].join('\n');
@@ -143,11 +143,11 @@ $('copy').onclick=async()=>{
  if(!copied){const a=document.createElement('textarea');a.value=output;a.setAttribute('readonly','');a.style.position='fixed';a.style.opacity='0';document.body.append(a);a.focus();a.select();a.setSelectionRange(0,a.value.length);try{copied=document.execCommand('copy')}catch(err){}a.remove()}
  const queue=readPendingCopies();queue.push(item);savePendingCopies(queue);
  let synced=false;
- if(navigator.onLine&&cashierDb){try{await writeCopiedBatch(item);savePendingCopies(readPendingCopies().filter(x=>x.id!==item.id));synced=true;await refreshFinalCodes()}catch(err){console.warn('Attendance queued for later sync',err)}}
+ if(navigator.onLine&&cashierDb&&currentCashier&&anonymousReady){try{await writeCopiedBatch(item);savePendingCopies(readPendingCopies().filter(x=>x.id!==item.id));synced=true;await refreshFinalCodes()}catch(err){console.warn('Attendance queued for later sync',err)}}
  chosen=[];render();
  $('result').textContent=(synced?'Sent to Final App. ':'Saved offline; will sync when internet returns. ')+(copied?'Attendance text copied.':'Copy the list text manually if clipboard was blocked.');
 };
-loadChosen();render();initializeAnonymousCashier().then(()=>{flushPendingCopies().catch(e=>console.warn(e));refreshFinalCodes().catch(e=>console.warn(e));});$('roleType').addEventListener('change',searchLeaders);$('roleQuery').addEventListener('input',searchLeaders);searchLeaders();
+loadChosen();render();if(navigator.onLine)initializeAnonymousCashier().then(()=>{flushPendingCopies().catch(e=>console.warn(e));refreshFinalCodes().catch(e=>console.warn(e));});$('roleType').addEventListener('change',searchLeaders);$('roleQuery').addEventListener('input',searchLeaders);searchLeaders();
 </script>
 <script type="module">
 import {createClient} from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
