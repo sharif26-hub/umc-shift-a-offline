@@ -139,12 +139,13 @@ $('copy').onclick=async()=>{
  const date=currentRiyadhISO(),rows=chosen.map(x=>({code:String(x.code),name:x.name,designation:x.role||'Porter'}));
  const copiedAtMs=Date.now(),deviceId=localEntryDeviceId();
  const item={id:'B'+copiedAtMs+'_'+deviceId+'_'+Math.random().toString(36).slice(2,7),date,uid:currentCashier?.id||deviceId,cashier:currentCashier?.name||'Cashier Device',rows,expiresAtMs:copiedAtMs+12*60*60*1000};
- const output=['Date: '+date.split('-').reverse().join('/'),'Shift- A',...rows.map((x,i)=>(i+1)+'. '+x.name+(x.designation!=='Porter'?' ('+x.designation+')':'')+' - '+x.code)].join('\\n');
- // Invoke clipboard access immediately from the button gesture.
+ const output=['Date: '+date.split('-').reverse().join('/'),'Shift- A',...rows.map((x,i)=>(i+1)+'. '+x.name+(x.designation!=='Porter'?' ('+x.designation+')':'')+' - '+x.code)].join('\n');
+ // Copy immediately during the button gesture; fall back if the Clipboard API rejects.
  let copied=false;
- try{if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(output);copied=true}}catch(err){}
- if(!copied){const ta=document.createElement('textarea');ta.value=output;ta.setAttribute('readonly','');ta.style.position='fixed';ta.style.left='-9999px';document.body.appendChild(ta);ta.focus();ta.select();ta.setSelectionRange(0,ta.value.length);try{copied=document.execCommand('copy')}catch(err){}ta.remove()}
- chosen=[];render();$('result').textContent=copied?'Attendance copied. Saving batch…':'Clipboard blocked. Batch is still being saved for sync.';
+ try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(output);copied=true}}catch(err){console.warn('Clipboard API failed; trying fallback',err)}
+ if(!copied){const ta=document.createElement('textarea');ta.value=output;ta.setAttribute('readonly','');ta.style.position='fixed';ta.style.top='0';ta.style.left='0';ta.style.opacity='0';ta.style.pointerEvents='none';document.body.appendChild(ta);ta.focus();ta.select();ta.setSelectionRange(0,ta.value.length);try{copied=document.execCommand('copy')}catch(err){console.warn('Fallback copy failed',err)}ta.remove()}
+ if(!copied){$('result').textContent='Copy failed. Please allow clipboard access and try again.';return}
+ chosen=[];render();$('result').textContent='Attendance copied. Saving batch…';
  try{await syncAdminResetMarker()}catch(e){}
  const queue=readPendingCopies();if(!queue.some(x=>x.id===item.id)){queue.push(item);savePendingCopies(queue)}
  let synced=false;
