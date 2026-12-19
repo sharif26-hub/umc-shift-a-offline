@@ -1,4 +1,4 @@
-const CACHE_NAME = 'umc-shift-a-offline-v3';
+const CACHE_NAME = 'umc-shift-a-offline-v4';
 const APP_SHELL = ['./', './index.html', './manifest.json', './icons/launchericon-192x192.png', './icons/launchericon-512x512.png'];
 
 self.addEventListener('install', event => {
