@@ -156,7 +156,7 @@ $('copy').onclick=()=>{
  finishCopy(item,false);
 };
 function finishCopy(item,asyncClipboard){
- chosen=[];render();$('result').textContent='Attendance Copied Successfully! Saving batch…';
+ render();$('result').textContent='Attendance Copied Successfully! Saving batch…';
  (async()=>{
   try{await syncAdminResetMarker()}catch(e){}
   const queue=readPendingCopies();if(!queue.some(x=>x.id===item.id)){queue.push(item);savePendingCopies(queue)}
